@@ -100,17 +100,19 @@ ok "SSH configured for password login (backup saved at ${BACKUP})."
 # Helper to print the final summary
 # --------------------------------------------------------------------
 print_final() {
-    local provider="$1" connect_hint="$2"
+    # $1 provider, $2 menu number, $3 address cloud-agent.sh asks for, $4 manual command
+    local provider="$1" choice="$2" address="$3" connect_hint="$4"
     echo
     echo -e "${GREEN}${BOLD}============================================================${RESET}"
     echo -e "${GREEN}${BOLD} Device is ready for CRAWYP!${RESET}"
     echo -e "${GREEN}${BOLD}============================================================${RESET}"
-    echo -e "  Provider  : ${provider}"
-    echo -e "  SSH user  : ${BOLD}${REAL_USER}${RESET}"
-    echo -e "  Connect   : ${BOLD}${connect_hint}${RESET}"
+    echo -e "  Run ./cloud-agent.sh on your cloud shell and enter:"
     echo
-    echo -e "  Enter these details into cloud-agent.sh on your cloud shell to"
-    echo -e "  connect your AI agent (e.g. OpenCode) to this device."
+    echo -e "  Provider : ${BOLD}${choice}${RESET}  (${provider})"
+    echo -e "  Address  : ${BOLD}${address}${RESET}"
+    echo -e "  Username : ${BOLD}${REAL_USER}${RESET}"
+    echo
+    echo -e "  Manual SSH test: ${connect_hint}"
     echo -e "${GREEN}${BOLD}============================================================${RESET}"
     echo
 }
@@ -221,7 +223,7 @@ run_cloudflare() {
     fi
 
     if wait_until_live "$CF_PID" "${REAL_USER}@${HOSTNAME}" -o "ProxyCommand=cloudflared access ssh --hostname %h"; then
-        print_final "Cloudflare Quick Tunnel" "ssh -o ProxyCommand='cloudflared access ssh --hostname %h' ${REAL_USER}@${HOSTNAME}"
+        print_final "Cloudflare Quick Tunnel" 1 "${HOSTNAME}" "ssh -o ProxyCommand='cloudflared access ssh --hostname %h' ${REAL_USER}@${HOSTNAME}"
     else
         warn "Not verified. Hostname: ${HOSTNAME}"
     fi
@@ -306,7 +308,7 @@ run_ngrok() {
     ok "ngrok tunnel: ${NG_HOST}:${NG_PORT}"
 
     if wait_until_live "$NGROK_PID" "${REAL_USER}@${NG_HOST}" -p "$NG_PORT"; then
-        print_final "ngrok" "ssh -p ${NG_PORT} ${REAL_USER}@${NG_HOST}"
+        print_final "ngrok" 2 "${NG_HOST}:${NG_PORT}" "ssh -p ${NG_PORT} ${REAL_USER}@${NG_HOST}"
     else
         warn "Not verified. Address: ${NG_HOST}:${NG_PORT}"
     fi
