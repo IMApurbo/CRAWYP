@@ -5,9 +5,10 @@
 # Developed by IMApurbo
 #
 # Sets up OpenSSH (simple password login) on this device and exposes it
-# through a Cloudflare Tunnel (quick or permanent hostname) so a remote
-# agent such as OpenCode, running elsewhere, can SSH in and operate on
-# this machine -- with no public IP and no router port forwarding needed.
+# through one of several tunnel providers (Cloudflare Quick Tunnel, ngrok,
+# or Serveo) so a remote agent such as OpenCode, running elsewhere, can
+# SSH in and operate on this machine -- with no public IP and no router
+# port forwarding needed.
 
 set -e
 
@@ -47,12 +48,13 @@ if ! command -v apt-get &>/dev/null; then
 fi
 
 REAL_USER="${SUDO_USER:-$USER}"
+REAL_HOME="$(getent passwd "$REAL_USER" | cut -d: -f6)"
 
 # --------------------------------------------------------------------
-# Install only what is missing
+# Install only what is missing (base packages, always needed for SSH)
 # --------------------------------------------------------------------
 MISSING=()
-for pkg in openssh-server openssh-client curl bind9-dnsutils; do
+for pkg in openssh-server openssh-client curl; do
     if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
         ok "${pkg} already installed."
     else
@@ -93,53 +95,29 @@ systemctl restart ssh
 ok "SSH configured for password login (backup saved at ${BACKUP})."
 
 # --------------------------------------------------------------------
-# Install cloudflared
-# --------------------------------------------------------------------
-if command -v cloudflared &>/dev/null; then
-    ok "cloudflared already installed."
-else
-    info "Installing cloudflared..."
-    ARCH=$(dpkg --print-architecture)
-    case "$ARCH" in
-        amd64) PKG_ARCH="amd64" ;;
-        arm64) PKG_ARCH="arm64" ;;
-        armhf) PKG_ARCH="arm" ;;
-        *) error "Unsupported architecture: $ARCH"; exit 1 ;;
-    esac
-
-    TMP_DEB="/tmp/cloudflared-linux-${PKG_ARCH}.deb"
-    curl -fsSL -o "$TMP_DEB" \
-        "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${PKG_ARCH}.deb"
-    dpkg -i "$TMP_DEB" || apt-get -f install -y -qq
-    rm -f "$TMP_DEB"
-    ok "cloudflared installed."
-fi
-
-# --------------------------------------------------------------------
 # Helper to print the final summary
 # --------------------------------------------------------------------
 print_final() {
-    local hostname="$1" kind="$2"
+    local provider="$1" connect_hint="$2"
     echo
     echo -e "${GREEN}${BOLD}============================================================${RESET}"
     echo -e "${GREEN}${BOLD} Device is ready for CRAWYP!${RESET}"
     echo -e "${GREEN}${BOLD}============================================================${RESET}"
-    echo -e "  Tunnel type : ${kind}"
-    echo -e "  Hostname    : ${BOLD}${hostname}${RESET}"
-    echo -e "  SSH user    : ${BOLD}${REAL_USER}${RESET}"
+    echo -e "  Provider  : ${provider}"
+    echo -e "  SSH user  : ${BOLD}${REAL_USER}${RESET}"
+    echo -e "  Connect   : ${BOLD}${connect_hint}${RESET}"
     echo
-    echo -e "  Copy this hostname into cloud-agent.sh on your cloud shell to"
+    echo -e "  Enter these details into cloud-agent.sh on your cloud shell to"
     echo -e "  connect your AI agent (e.g. OpenCode) to this device."
     echo -e "${GREEN}${BOLD}============================================================${RESET}"
     echo
 }
 
 # --------------------------------------------------------------------
-# Wait until SSH really answers through the public hostname
+# Shared spinner + SSH liveness probe
 # --------------------------------------------------------------------
 spinner() {
     local frames='|/-\\' i=0 start=$SECONDS
-    # Stops by itself if the script exits (for example with Ctrl+C)
     while kill -0 $$ 2>/dev/null; do
         printf '\r\033[K[%s] Waiting for the tunnel to go live (%ss)' "${frames:i++%4:1}" "$((SECONDS - start))"
         sleep 0.2
@@ -154,16 +132,22 @@ stop_spinner() {
     printf '\r\033[K'
 }
 
-wait_until_live() {
-    local host="$1" ip out i start=$SECONDS
-    local mark="# crawyp-live-check"
-    local ns
-    ns=$(dig +short +time=3 +tries=1 NS trycloudflare.com 2>/dev/null |
-        grep -E '^[a-z0-9.-]+\.$' | head -n1 || true)
-    # Without a name server answer, wait first so the public DNS is not asked too early
-    [ -n "$ns" ] || sleep 30
+# $1 = ssh target (user@host), remaining args = extra ssh options
+ssh_probe() {
+    local target="$1"; shift
+    local out
+    out=$(timeout 15 ssh -o BatchMode=yes -o ConnectTimeout=8 \
+        -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        "$@" "$target" true 2>&1) && out="Permission denied"
+    [[ "$out" == *"Permission denied"* ]]
+}
 
-    info "Checking that ${host} is reachable (this can take several minutes)..."
+# $1 = watchdog PID (tunnel process), remaining args passed straight to ssh_probe
+wait_until_live() {
+    local watchdog_pid="$1"; shift
+    local i start=$SECONDS attempts=90
+
+    info "Checking that the tunnel is reachable (this can take a minute or two)..."
 
     SPIN_PID=""
     if [ -t 1 ]; then
@@ -171,52 +155,49 @@ wait_until_live() {
         SPIN_PID=$!
     fi
 
-    for i in $(seq 1 120); do
-        if ! kill -0 "$CF_PID" 2>/dev/null; then
+    for i in $(seq 1 "$attempts"); do
+        if [ -n "$watchdog_pid" ] && ! kill -0 "$watchdog_pid" 2>/dev/null; then
             stop_spinner
-            error "cloudflared stopped. Run the script again."
+            error "The tunnel process stopped. Check the output above and run the script again."
             return 1
         fi
-
-        # Ask the domain's own name server: it has no cached "no such name"
-        if [ -n "$ns" ]; then
-            ip=$(dig +short +time=3 +tries=1 A "$host" "@${ns}" 2>/dev/null |
-                grep -E '^[0-9.]+$' | head -n1 || true)
-        else
-            ip=$(curl -fsS -m 10 -H 'accept: application/dns-json' \
-                "https://cloudflare-dns.com/dns-query?name=${host}&type=A" 2>/dev/null |
-                grep -oE '"data":"[0-9.]+"' | head -n1 | cut -d'"' -f4 || true)
+        if ssh_probe "$@"; then
+            stop_spinner
+            ok "LIVE: SSH answered after $((SECONDS - start))s."
+            return 0
         fi
-
-        if [ -n "$ip" ]; then
-            # Temporary hosts entry, so this test skips the local DNS
-            echo "$ip $host $mark" >> /etc/hosts
-            out=$(timeout 25 ssh -o BatchMode=yes -o ConnectTimeout=20 \
-                -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-                -o ProxyCommand="cloudflared access ssh --hostname %h" \
-                "${REAL_USER}@${host}" true 2>&1) && out="Permission denied"
-            sed -i "/${mark}\$/d" /etc/hosts
-
-            # "Permission denied" means sshd answered through the tunnel
-            if [[ "$out" == *"Permission denied"* ]]; then
-                stop_spinner
-                ok "LIVE: SSH answered after $((SECONDS - start))s."
-                return 0
-            fi
-        fi
-        sleep 5
+        sleep 2
     done
 
     stop_spinner
-    warn "Still not reachable. Check the cloudflared output above."
+    warn "Still not reachable after $((SECONDS - start))s. Check the tunnel output above."
     return 1
 }
 
-# --------------------------------------------------------------------
-# Quick tunnel (free, random, temporary hostname)
-# --------------------------------------------------------------------
-run_quick_tunnel() {
-    info "Starting a quick tunnel (random, temporary hostname)..."
+# ======================================================================
+# Provider 1: Cloudflare Quick Tunnel (no account, random hostname)
+# ======================================================================
+run_cloudflare() {
+    if command -v cloudflared &>/dev/null; then
+        ok "cloudflared already installed."
+    else
+        info "Installing cloudflared..."
+        ARCH=$(dpkg --print-architecture)
+        case "$ARCH" in
+            amd64) PKG_ARCH="amd64" ;;
+            arm64) PKG_ARCH="arm64" ;;
+            armhf) PKG_ARCH="arm" ;;
+            *) error "Unsupported architecture: $ARCH"; exit 1 ;;
+        esac
+        TMP_DEB="/tmp/cloudflared-linux-${PKG_ARCH}.deb"
+        curl -fsSL -o "$TMP_DEB" \
+            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${PKG_ARCH}.deb"
+        dpkg -i "$TMP_DEB" || apt-get -f install -y -qq
+        rm -f "$TMP_DEB"
+        ok "cloudflared installed."
+    fi
+
+    info "Starting a Cloudflare quick tunnel (random, temporary hostname)..."
     warn "Keep this terminal open. Closing it stops remote access."
     echo
 
@@ -237,97 +218,172 @@ run_quick_tunnel() {
         exit 1
     fi
 
-    if wait_until_live "$HOSTNAME"; then
-        print_final "$HOSTNAME" "Quick (temporary)"
+    if wait_until_live "$CF_PID" "${REAL_USER}@${HOSTNAME}" -o "ProxyCommand=cloudflared access ssh --hostname %h"; then
+        print_final "Cloudflare Quick Tunnel" "ssh -o ProxyCommand='cloudflared access ssh --hostname %h' ${REAL_USER}@${HOSTNAME}"
     else
         warn "Not verified. Hostname: ${HOSTNAME}"
     fi
     wait "$CF_PID"
 }
 
-# --------------------------------------------------------------------
-# Permanent tunnel (stable hostname on your own domain)
-# --------------------------------------------------------------------
-run_permanent_tunnel() {
-    local cf_dir="/root/.cloudflared"
-    [ -n "$SUDO_USER" ] && cf_dir="$(getent passwd "$SUDO_USER" | cut -d: -f6)/.cloudflared"
-    local cert_path="${cf_dir}/cert.pem"
+# ======================================================================
+# Provider 2: ngrok (free account + authtoken; one-time setup, mandatory)
+# ======================================================================
+run_ngrok() {
+    if command -v ngrok &>/dev/null; then
+        ok "ngrok already installed."
+    else
+        info "Installing ngrok..."
+        curl -fsSL https://ngrok-agent.s3.amazonaws.com/ngrok.asc \
+            | tee /etc/apt/trusted.gpg.d/ngrok.asc >/dev/null
+        echo "deb https://ngrok-agent.s3.amazonaws.com buster main" \
+            | tee /etc/apt/sources.list.d/ngrok.list >/dev/null
+        apt-get update -qq
+        apt-get install -y -qq ngrok
+        ok "ngrok installed."
+    fi
 
-    if [ ! -f "$cert_path" ]; then
-        info "You need to authorize cloudflared with your free Cloudflare account."
-        info "Open the URL it prints below in ANY browser and log in:"
+    # ---- One-time authtoken setup (mandatory, like ngrok itself requires) ----
+    if ! sudo -u "$REAL_USER" ngrok config check &>/dev/null; then
         echo
-        sudo -u "${SUDO_USER:-root}" cloudflared tunnel login || true
-        read -rp "$(echo -e "${BOLD}>${RESET} Press Enter once you've completed the login in your browser: ")"
-        if [ ! -f "$cert_path" ]; then
-            error "Login not detected. Re-run the script once you've logged in."
+        info "ngrok needs a free authtoken, set up once per machine."
+        info "Get yours at: https://dashboard.ngrok.com/get-started/your-authtoken"
+        local token=""
+        while [ -z "$token" ]; do
+            read -rp "$(echo -e "${BOLD}>${RESET} Paste your ngrok authtoken: ")" token
+            [ -n "$token" ] || warn "An authtoken is required -- ngrok will not run without one."
+        done
+        sudo -u "$REAL_USER" ngrok config add-authtoken "$token"
+        if ! sudo -u "$REAL_USER" ngrok config check &>/dev/null; then
+            error "ngrok still isn't configured. Check the authtoken and re-run the script."
             exit 1
         fi
     fi
-    ok "Cloudflare account authorized."
+    ok "ngrok authtoken configured."
 
-    read -rp "$(echo -e "${BOLD}>${RESET} Name for this tunnel [crawyp-device]: ")" TUNNEL_NAME
-    TUNNEL_NAME="${TUNNEL_NAME:-crawyp-device}"
-    read -rp "$(echo -e "${BOLD}>${RESET} Permanent hostname (must be on a domain added to your Cloudflare account), e.g. ssh.yourdomain.com: ")" HOSTNAME
+    info "Starting ngrok tcp tunnel on port 22..."
+    warn "Keep this terminal open. Closing it stops remote access."
+    echo
 
-    if [ -z "$HOSTNAME" ]; then
-        error "A hostname is required."
+    LOGFILE=$(mktemp)
+    sudo -u "$REAL_USER" ngrok tcp 22 --log=stdout --log-format=logfmt > "$LOGFILE" 2>&1 &
+    NGROK_PID=$!
+
+    local PUBLIC_URL="" i
+    for i in $(seq 1 30); do
+        PUBLIC_URL=$(curl -fsS -m 3 http://127.0.0.1:4040/api/tunnels 2>/dev/null |
+            grep -oE '"public_url":"tcp://[^"]+"' | head -n1 | sed -E 's/.*tcp:\/\/([^"]+)"/\1/' || true)
+        [ -n "$PUBLIC_URL" ] && break
+        if ! kill -0 "$NGROK_PID" 2>/dev/null; then
+            error "ngrok exited before a tunnel came up. Check the output below:"
+            cat "$LOGFILE"
+            exit 1
+        fi
+        sleep 1
+    done
+
+    if [ -z "$PUBLIC_URL" ]; then
+        error "Could not detect the ngrok public address. Check 'ngrok' output above."
+        kill "$NGROK_PID" 2>/dev/null || true
         exit 1
     fi
 
-    info "Creating tunnel '${TUNNEL_NAME}'..."
-    sudo -u "${SUDO_USER:-root}" cloudflared tunnel create "$TUNNEL_NAME" || true
+    local NG_HOST="${PUBLIC_URL%%:*}" NG_PORT="${PUBLIC_URL##*:}"
+    ok "ngrok tunnel: ${NG_HOST}:${NG_PORT}"
 
-    TUNNEL_ID=$(sudo -u "${SUDO_USER:-root}" cloudflared tunnel list | awk -v name="$TUNNEL_NAME" '$2==name {print $1}')
-    if [ -z "$TUNNEL_ID" ]; then
-        error "Could not determine tunnel ID."
-        exit 1
-    fi
-
-    CONFIG_PATH="${cf_dir}/config.yml"
-    CRED_FILE="${cf_dir}/${TUNNEL_ID}.json"
-
-    cat > "$CONFIG_PATH" <<EOF
-tunnel: ${TUNNEL_ID}
-credentials-file: ${CRED_FILE}
-
-ingress:
-  - hostname: ${HOSTNAME}
-    service: tcp://localhost:22
-  - service: http_status:404
-EOF
-    [ -n "$SUDO_USER" ] && chown "$SUDO_USER" "$CONFIG_PATH"
-    ok "Config written to ${CONFIG_PATH}"
-
-    info "Routing DNS..."
-    sudo -u "${SUDO_USER:-root}" cloudflared tunnel route dns "$TUNNEL_NAME" "$HOSTNAME" || true
-
-    read -rp "$(echo -e "${BOLD}>${RESET} Install as a systemd service so it survives reboots? (y/n) [y]: ")" MAKE_SERVICE
-    MAKE_SERVICE="${MAKE_SERVICE:-y}"
-
-    if [[ "$MAKE_SERVICE" =~ ^[Yy] ]]; then
-        cloudflared service install --config "$CONFIG_PATH" || true
-        systemctl enable --now cloudflared
-        ok "Tunnel installed as a systemd service (cloudflared.service)."
-        print_final "$HOSTNAME" "Permanent"
+    if wait_until_live "$NGROK_PID" "${REAL_USER}@${NG_HOST}" -p "$NG_PORT"; then
+        print_final "ngrok" "ssh -p ${NG_PORT} ${REAL_USER}@${NG_HOST}"
     else
-        print_final "$HOSTNAME" "Permanent"
-        warn "Keep this terminal open. Closing it stops remote access."
-        sudo -u "${SUDO_USER:-root}" cloudflared tunnel --config "$CONFIG_PATH" run "$TUNNEL_NAME"
+        warn "Not verified. Address: ${NG_HOST}:${NG_PORT}"
     fi
+    wait "$NGROK_PID"
+}
+
+# ======================================================================
+# Provider 3: Serveo (no account, plain SSH reverse forward)
+# ======================================================================
+run_serveo() {
+    info "Starting a Serveo tunnel on port 22..."
+    warn "Keep this terminal open. Closing it stops remote access."
+    echo
+
+    LOGFILE=$(mktemp)
+    sudo -u "$REAL_USER" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes \
+        -R 0:localhost:22 serveo.net 2>&1 | tee "$LOGFILE" &
+    SERVEO_PID=$!
+
+    local SV_PORT="" i
+    for i in $(seq 1 30); do
+        SV_PORT=$(grep -oE 'serveo\.net:[0-9]+' "$LOGFILE" | head -n1 | cut -d: -f2 || true)
+        [ -n "$SV_PORT" ] && break
+        sleep 1
+    done
+
+    if [ -z "$SV_PORT" ]; then
+        error "Could not detect the Serveo forwarding port. Check the output above."
+        wait "$SERVEO_PID"
+        exit 1
+    fi
+
+    if wait_until_live "$SERVEO_PID" "${REAL_USER}@serveo.net" -p "$SV_PORT"; then
+        print_final "Serveo" "ssh -p ${SV_PORT} ${REAL_USER}@serveo.net"
+    else
+        warn "Not verified. Address: serveo.net:${SV_PORT}"
+    fi
+    wait "$SERVEO_PID"
+}
+
+# ======================================================================
+# Provider 4: localhost.run (no account, plain SSH reverse forward)
+# ======================================================================
+run_localhostrun() {
+    info "Starting a localhost.run tunnel on port 22..."
+    warn "Keep this terminal open. Closing it stops remote access."
+    echo
+
+    LOGFILE=$(mktemp)
+    sudo -u "$REAL_USER" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes \
+        -R 0:localhost:22 nokey@localhost.run 2>&1 | tee "$LOGFILE" &
+    LHR_PID=$!
+
+    local LHR_PORT="" i
+    for i in $(seq 1 30); do
+        LHR_PORT=$(grep -oE '[a-zA-Z0-9.-]*localhost\.run:[0-9]+' "$LOGFILE" | head -n1 | grep -oE '[0-9]+$' || true)
+        [ -n "$LHR_PORT" ] && break
+        sleep 1
+    done
+
+    if [ -z "$LHR_PORT" ]; then
+        error "Could not detect the localhost.run forwarding port. Check the output above."
+        wait "$LHR_PID"
+        exit 1
+    fi
+
+    if wait_until_live "$LHR_PID" "${REAL_USER}@localhost.run" -p "$LHR_PORT"; then
+        print_final "localhost.run" "ssh -p ${LHR_PORT} ${REAL_USER}@localhost.run"
+    else
+        warn "Not verified. Address: localhost.run:${LHR_PORT}"
+    fi
+    wait "$LHR_PID"
 }
 
 # --------------------------------------------------------------------
 # Menu
 # --------------------------------------------------------------------
-echo -e "${BOLD}Choose a tunnel mode:${RESET}"
-echo "  1. Quick tunnel     - instant, free, random hostname (changes every run)"
-echo "  2. Permanent tunnel - stable hostname on your own domain (needs a free Cloudflare account)"
-read -rp "$(echo -e "${BOLD}>${RESET} Choose [1-2]: ")" MODE
+echo -e "${BOLD}Choose a tunnel provider:${RESET}"
+echo "  1. Cloudflare Quick Tunnel - no account needed, random hostname"
+echo "  2. ngrok                   - needs a free account + authtoken (one-time setup)"
+echo "  3. Serveo                  - no account needed, plain SSH reverse forward"
+echo "  4. localhost.run           - no account needed, plain SSH reverse forward"
+read -rp "$(echo -e "${BOLD}>${RESET} Choose [1-4]: ")" MODE
 echo
 
 case "$MODE" in
-    1) run_quick_tunnel ;;
-    2) run_permanent_tunnel ;;
+    1) run_cloudflare ;;
+    2) run_ngrok ;;
+    3) run_serveo ;;
+    4) run_localhostrun ;;
     *) error "Invalid choice."; exit 1 ;;
 esac
