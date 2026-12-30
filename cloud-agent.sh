@@ -1,165 +1,125 @@
 #!/bin/bash
 #
 # CRAWYP - cloud-agent.sh
-# Connect Remote Agent With Your PC
-# Developed by IMApurbo
-#
-# Runs in a cloud shell / cloud VM. Connects through the CRAWYP tunnel
-# created by start-ssh.py on your device, installs OpenCode on that
-# device over SSH, and launches its web UI there -- forwarded back to
-# this cloud machine so you can drive it from a browser.
+# OpenCode runs HERE (cloud), works on your PC over SSH, and its web UI
+# is published through a Cloudflare quick tunnel.
 
 set -e
 
-CYAN='\033[96m'; GREEN='\033[92m'; YELLOW='\033[93m'; RED='\033[91m'; DIM='\033[2m'; BOLD='\033[1m'; RESET='\033[0m'
+info()  { echo "[*] $1"; }
+error() { echo "[ERROR] $1" >&2; }
 
-banner() {
-cat <<'EOF'
-   ██████ ██████   █████  ██     ██ ██    ██ ██████
-  ██      ██   ██ ██   ██ ██     ██  ██  ██  ██   ██
-  ██      ██████  ███████ ██  █  ██   ████   ██████
-  ██      ██   ██ ██   ██ ██ ███ ██    ██    ██
-   ██████ ██   ██ ██   ██  ███ ███     ██    ██
-EOF
-echo -e "${DIM}  Connect Remote Agent With Your PC${RESET}"
-echo -e "${DIM}  Developed by IMApurbo${RESET}"
+SUDO=""
+[ "$(id -u)" -ne 0 ] && SUDO="sudo"
+
+read -rp "> Tunnel hostname from start-ssh.sh (xxxx.trycloudflare.com): " TUNNEL_HOST
+read -rp "> SSH username on your device: " SSH_USER
+read -rp "> Local port for OpenCode's web UI [4096]: " PORT
+PORT="${PORT:-4096}"
+read -rsp "> Web UI password (blank = generate one): " PASS
 echo
-}
+TUNNEL_HOST="${TUNNEL_HOST#https://}"
+TUNNEL_HOST="${TUNNEL_HOST%/}"
+[ -n "$TUNNEL_HOST" ] && [ -n "$SSH_USER" ] || { error "Hostname and username are required."; exit 1; }
+[ -n "$PASS" ] || PASS=$(head -c 18 /dev/urandom | base64 | tr '+/' '-_')
 
-info()  { echo -e "${CYAN}[*]${RESET} $1"; }
-ok()    { echo -e "${GREEN}[OK]${RESET} $1"; }
-warn()  { echo -e "${YELLOW}[!]${RESET} $1"; }
-error() { echo -e "${RED}[ERROR]${RESET} $1"; }
-
-banner
-
-# --------------------------------------------------------------------
-# 1. Gather info
-# --------------------------------------------------------------------
-read -rp "$(echo -e "${BOLD}>${RESET} Tunnel hostname from start-ssh.py (e.g. xxxx.trycloudflare.com): ")" TUNNEL_HOST
-read -rp "$(echo -e "${BOLD}>${RESET} SSH username on your device: ")" SSH_USER
-read -rp "$(echo -e "${BOLD}>${RESET} Local port for OpenCode's web UI [4096]: ")" LOCAL_PORT
-LOCAL_PORT="${LOCAL_PORT:-4096}"
-read -rp "$(echo -e "${BOLD}>${RESET} Set a password to protect the OpenCode web UI? (leave blank for none): ")" OC_PASSWORD
-
-if [[ -z "$TUNNEL_HOST" || -z "$SSH_USER" ]]; then
-    error "Hostname and SSH username are required."
-    exit 1
-fi
-
-HOST_ALIAS="crawyp"
-
-# --------------------------------------------------------------------
-# 2. Install cloudflared on this (cloud) machine
-# --------------------------------------------------------------------
-info "Installing cloudflared on this cloud machine..."
-if ! command -v cloudflared &>/dev/null; then
-    if command -v apt-get &>/dev/null; then
-        sudo apt-get update -qq 2>/dev/null || true
-        ARCH=$(dpkg --print-architecture 2>/dev/null || echo amd64)
-    else
-        ARCH="amd64"
-    fi
-    case "$ARCH" in
-        arm64) PKG_ARCH="arm64" ;;
-        armhf) PKG_ARCH="arm" ;;
-        *) PKG_ARCH="amd64" ;;
+# ---- cloudflared ----
+if ! command -v cloudflared >/dev/null 2>&1; then
+    info "Installing cloudflared..."
+    case "$(uname -m)" in
+        x86_64) ARCH=amd64 ;;
+        aarch64) ARCH=arm64 ;;
+        *) error "Unsupported architecture"; exit 1 ;;
     esac
+    $SUDO curl -fsSL -o /usr/local/bin/cloudflared \
+        "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${ARCH}"
+    $SUDO chmod +x /usr/local/bin/cloudflared
+fi
 
-    if sudo -n true 2>/dev/null && command -v dpkg &>/dev/null; then
-        TMP_DEB="/tmp/cloudflared-linux-${PKG_ARCH}.deb"
-        curl -fsSL -o "$TMP_DEB" "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${PKG_ARCH}.deb"
-        sudo dpkg -i "$TMP_DEB" || sudo apt-get -f install -y -qq
-        rm -f "$TMP_DEB"
+# ---- OpenCode via npm ----
+if ! command -v npm >/dev/null 2>&1; then
+    info "Installing Node.js and npm..."
+    $SUDO apt-get update -qq || true
+    $SUDO apt-get install -y -qq nodejs npm
+fi
+if ! command -v opencode >/dev/null 2>&1; then
+    info "Installing OpenCode with npm..."
+    if [ -w "$(npm prefix -g)/lib" ]; then
+        npm install -g opencode-ai
     else
-        mkdir -p "$HOME/.local/bin"
-        curl -fsSL -o "$HOME/.local/bin/cloudflared" \
-            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${PKG_ARCH}"
-        chmod +x "$HOME/.local/bin/cloudflared"
-        export PATH="$HOME/.local/bin:$PATH"
+        $SUDO npm install -g opencode-ai
     fi
-    ok "cloudflared installed."
-else
-    ok "cloudflared already installed."
 fi
 
-# --------------------------------------------------------------------
-# 3. Wire up SSH through the tunnel
-# --------------------------------------------------------------------
-info "Configuring SSH access through the CRAWYP tunnel..."
-mkdir -p "$HOME/.ssh"
-chmod 700 "$HOME/.ssh"
-SSH_CONFIG="$HOME/.ssh/config"
-
-# Remove any previous CRAWYP block, then append a fresh one
-if [ -f "$SSH_CONFIG" ]; then
-    sed -i "/# >>> CRAWYP START/,/# <<< CRAWYP END/d" "$SSH_CONFIG"
-fi
-
-CLOUDFLARED_BIN=$(command -v cloudflared || echo "$HOME/.local/bin/cloudflared")
-
-cat >> "$SSH_CONFIG" <<EOF
+# ---- SSH to your PC ----
+info "Setting up SSH to your PC..."
+mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+KEY="$HOME/.ssh/crawyp_ed25519"
+[ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N "" -C crawyp-cloud -f "$KEY"
+touch "$HOME/.ssh/config"
+sed -i "/# >>> CRAWYP START/,/# <<< CRAWYP END/d" "$HOME/.ssh/config"
+cat >> "$HOME/.ssh/config" <<EOF
 # >>> CRAWYP START
-Host ${HOST_ALIAS}
-    HostName localhost
+Host crawyp
+    HostName ${TUNNEL_HOST}
     User ${SSH_USER}
-    Port 22
-    ProxyCommand ${CLOUDFLARED_BIN} access ssh --hostname ${TUNNEL_HOST}
+    IdentityFile ${KEY}
+    ProxyCommand $(command -v cloudflared) access ssh --hostname %h
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
 # <<< CRAWYP END
 EOF
-chmod 600 "$SSH_CONFIG"
-ok "SSH alias '${HOST_ALIAS}' configured."
+chmod 600 "$HOME/.ssh/config"
 
-# --------------------------------------------------------------------
-# 4. Test the connection
-# --------------------------------------------------------------------
-info "Testing connection to your device (you'll be asked for its password)..."
-if ! ssh "${HOST_ALIAS}" "echo connected"; then
-    error "Could not reach your device. Double-check the hostname and that start-ssh.py is still running there."
-    exit 1
+if ! ssh -o BatchMode=yes crawyp true 2>/dev/null; then
+    info "Enter your PC password once to install the SSH key."
+    ssh-copy-id -i "${KEY}.pub" crawyp
 fi
-ok "Device reachable."
+ssh -o BatchMode=yes crawyp true || { error "SSH to your PC failed."; exit 1; }
+info "PC connected."
 
-# --------------------------------------------------------------------
-# 5. Install OpenCode on the device (if missing) and launch it there
-# --------------------------------------------------------------------
-info "Checking for OpenCode on your device..."
-ssh "${HOST_ALIAS}" 'export PATH="$HOME/.opencode/bin:$PATH"; command -v opencode >/dev/null 2>&1 || curl -fsSL https://opencode.ai/install | bash'
-ok "OpenCode is installed on your device."
+# ---- Tell the agent where to work ----
+WORK="$HOME/crawyp-workspace"
+mkdir -p "$WORK" && cd "$WORK"
+cat > AGENTS.md <<'EOF'
+# Remote machine
+The user's PC is reachable with `ssh crawyp`. You are running on a cloud
+machine. Unless the user says otherwise, do all work on the PC:
+run commands as `ssh crawyp '<command>'` and copy files with `scp`.
+Do not edit local files as a substitute for files on the PC.
+Ask before deleting anything or changing system settings.
+EOF
 
-info "Starting OpenCode's web UI on your device and forwarding it here..."
-PASS_ENV=""
-if [ -n "$OC_PASSWORD" ]; then
-    PASS_ENV="OPENCODE_SERVER_PASSWORD='${OC_PASSWORD}'"
-fi
+# ---- Start web UI and tunnel ----
+cleanup() { kill $OC_PID $CF_PID 2>/dev/null || true; }
+trap cleanup EXIT
+OC_PID=""; CF_PID=""
+
+export OPENCODE_SERVER_PASSWORD="$PASS" OPENCODE_PASSWORD="$PASS"
+info "Starting OpenCode..."
+opencode serve --hostname 127.0.0.1 --port "$PORT" > opencode.log 2>&1 &
+OC_PID=$!
+for _ in $(seq 1 60); do
+    grep -q "listening" opencode.log && break
+    kill -0 $OC_PID 2>/dev/null || break
+    sleep 1
+done
+grep -q "listening" opencode.log || { error "OpenCode did not start (is port $PORT busy?)"; cat opencode.log; exit 1; }
+
+info "Opening Cloudflare tunnel..."
+cloudflared tunnel --url "http://127.0.0.1:$PORT" > cloudflared.log 2>&1 &
+CF_PID=$!
+URL=""
+for _ in $(seq 1 45); do
+    URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' cloudflared.log | grep -v '//api\.' | head -n1 || true)
+    [ -n "$URL" ] && break
+    sleep 1
+done
+[ -n "$URL" ] || { error "No tunnel URL."; cat cloudflared.log; exit 1; }
 
 echo
-warn "Keep this terminal open — closing it stops the forwarded session."
-echo
-
-# -L forwards this cloud machine's LOCAL_PORT to the device's LOCAL_PORT,
-# tunneled over the same SSH connection that goes through cloudflared.
-ssh -L "${LOCAL_PORT}:127.0.0.1:${LOCAL_PORT}" "${HOST_ALIAS}" \
-    "export PATH=\"\$HOME/.opencode/bin:\$PATH\"; ${PASS_ENV} opencode serve --hostname 127.0.0.1 --port ${LOCAL_PORT}" &
-SSH_PID=$!
-
-sleep 3
-
-echo -e "${GREEN}${BOLD}============================================================${RESET}"
-echo -e "${GREEN}${BOLD} Everything is set up!${RESET}"
-echo -e "${GREEN}${BOLD}============================================================${RESET}"
-echo -e "  SSH into your device anytime with:   ${BOLD}ssh ${HOST_ALIAS}${RESET}"
-echo -e "  OpenCode web UI:                     ${BOLD}http://localhost:${LOCAL_PORT}${RESET}"
-if [ -n "$OC_PASSWORD" ]; then
-    echo -e "  Web UI username:                     opencode"
-    echo -e "  Web UI password:                     (the one you just set)"
-fi
-echo
-echo -e "  Open the URL above in this cloud shell's web preview / port"
-echo -e "  forwarding panel to start using OpenCode, running on your"
-echo -e "  own PC."
-echo -e "${GREEN}${BOLD}============================================================${RESET}"
-
-wait $SSH_PID
+echo "  Web UI   : $URL   (may take a minute to resolve)"
+echo "  Username : opencode"
+echo "  Password : $PASS"
+echo "  Keep this terminal open. Ctrl+C stops both."
+wait $CF_PID
