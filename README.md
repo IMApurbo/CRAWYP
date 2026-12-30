@@ -20,7 +20,7 @@ Both scripts are plain **bash** — nothing else to install to run them.
 ## What it actually does
 
 1. **On your PC** (`start-ssh.sh`): installs OpenSSH and `cloudflared`, then opens a tunnel.
-2. **On a cloud machine** (`cloud-agent.sh`): installs `cloudflared` and OpenCode (via npm) there, sets up an SSH key for your PC, and starts the OpenCode terminal interface. OpenCode runs in the cloud and works on your PC with `ssh crawyp`. Nothing from OpenCode is needed on the PC.
+2. **On a cloud machine** (`cloud-agent.sh`): installs `cloudflared` and OpenCode (via npm) there, sets up an SSH key for your PC, downloads `AGENTS.md` from this repo to `~/.config/opencode/AGENTS.md` (replacing any existing file there), and starts the OpenCode terminal interface. OpenCode runs in the cloud and works on your PC with `ssh crawyp`. Nothing from OpenCode is needed on the PC.
 
 ---
 
