@@ -52,7 +52,7 @@ REAL_USER="${SUDO_USER:-$USER}"
 # Install OpenSSH
 # --------------------------------------------------------------------
 info "Installing OpenSSH server..."
-apt-get update -qq
+apt-get update -qq || warn "apt update reported errors (often a broken third-party repo). Trying to install anyway..."
 apt-get install -y -qq openssh-server
 ok "OpenSSH server installed."
 
