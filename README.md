@@ -2,17 +2,13 @@
 
 **C**onnect **R**emote **A**gent **W**ith **Y**our **P**C
 
-Run an AI coding agent ([OpenCode](https://opencode.ai)) from a browser-based cloud shell, while it reads and edits files and runs commands **on your own computer** — even if that computer sits behind NAT/CGNAT with no public IP, no port forwarding, and no router config.
+Run an AI coding agent ([OpenCode](https://opencode.ai)) in a cloud shell, while it reads and edits files and runs commands **on your own computer** — even if that computer sits behind NAT/CGNAT with no public IP, no port forwarding, and no router config.
 
 CRAWYP does this by chaining two small scripts around a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/):
 
 ```
- ┌─────────────────────┐        outbound-only         ┌──────────────────────┐        SSH over tunnel        ┌───────────────────────┐
- │   Your PC (device)  │ ───────────────────────────▶ │   Cloudflare Edge    │ ◀───────────────────────────  │   Cloud Shell (agent) │
- │  start-ssh.sh        │   cloudflared quick/named    │  *.trycloudflare.com │   cloudflared access tcp      │  cloud-agent.sh       │
- │  openssh + cloudflared│   tunnel (no open ports)    │  or your own domain  │                                │  installs + runs       │
- │                      │                               │                      │                                │  OpenCode remotely     │
- └─────────────────────┘                               └──────────────────────┘                                └───────────────────────┘
+Your PC (start-ssh.sh)  --->  Cloudflare Tunnel  <---  Cloud shell (cloud-agent.sh)
+OpenSSH + cloudflared                                  OpenCode CLI + SSH key
 ```
 
 Your device never opens an inbound port and never needs a public IP. The connection is always initiated *from* your device outward to Cloudflare.
@@ -23,14 +19,14 @@ Both scripts are plain **bash** — nothing else to install to run them.
 
 ## What it actually does
 
-1. **On your PC** (`start-ssh.sh`): installs & configures OpenSSH with simple password login, installs `cloudflared`, and opens a tunnel — either a free throwaway hostname (`*.trycloudflare.com`) or a permanent hostname on a domain you own.
-2. **On a cloud shell / cloud VM** (`cloud-agent.sh`): asks for that hostname, installs `cloudflared` there too, wires up SSH to go through the tunnel, installs OpenCode **on your device** over that SSH link, and starts `opencode serve`/`opencode web` **remotely** with the port forwarded back to the cloud shell — so you open a browser tab in the cloud and OpenCode is actually operating on your real files, on your real machine.
+1. **On your PC** (`start-ssh.sh`): installs OpenSSH and `cloudflared`, then opens a tunnel.
+2. **On a cloud machine** (`cloud-agent.sh`): installs `cloudflared` and OpenCode (via npm) there, sets up an SSH key for your PC, and starts the OpenCode terminal interface. OpenCode runs in the cloud and works on your PC with `ssh crawyp`. Nothing from OpenCode is needed on the PC.
 
 ---
 
 ## Quick start
 
-### 1. On your PC (the device OpenCode will control)
+### 1. On your PC
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/IMApurbo/CRAWYP/main/start-ssh.sh -o start-ssh.sh
@@ -38,17 +34,9 @@ chmod +x start-ssh.sh
 sudo ./start-ssh.sh
 ```
 
-or with `wget`:
+Copy the hostname it prints and keep the terminal open.
 
-```bash
-wget -q https://raw.githubusercontent.com/IMApurbo/CRAWYP/main/start-ssh.sh
-chmod +x start-ssh.sh
-sudo ./start-ssh.sh
-```
-
-Follow the interactive prompts. At the end it prints a **hostname** — copy it.
-
-### 2. In your cloud shell (Google Cloud Shell, GitHub Codespaces, a cloud VM, etc.)
+### 2. On the cloud machine
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/IMApurbo/CRAWYP/main/cloud-agent.sh -o cloud-agent.sh
@@ -56,20 +44,30 @@ chmod +x cloud-agent.sh
 ./cloud-agent.sh
 ```
 
-Paste in the hostname from step 1 and your device's SSH username/password when asked. When it finishes you'll see:
+Enter the hostname and your PC username. You type your PC password once, to install the SSH key. OpenCode then opens. Use `/models` to pick a model or `/connect` to add a provider.
 
-```
-✅ Everything is set up!
+To reopen it later:
 
-  SSH into your device anytime with:   ssh crawyp
-  OpenCode web UI:                     http://localhost:4096
-
-Enjoy your OpenCode, running on your own PC!
+```bash
+cd ~/crawyp-workspace && opencode
 ```
 
-Open that local URL in the cloud shell's web preview / port-forward panel, and you're driving OpenCode on your own machine from anywhere.
+A quick tunnel gets a new hostname after each restart, so run `cloud-agent.sh` again when it changes.
 
-> Replace `IMApurbo/CRAWYP` in the URLs above with your actual GitHub path once you've pushed this repo.
+### Prompt for an AI agent
+
+After `cloud-agent.sh` has run, give this to an agent on the same cloud machine:
+
+```
+Connect to my PC with `ssh crawyp` (key login is set up), do all tasks there using `ssh crawyp '<command>'`, and ask me before deleting anything or changing system settings.
+```
+
+---
+
+## Troubleshooting
+
+- **`apt update` fails on a third-party repo** (for example `pkg.cloudflareclient.com ... kali-rolling`): disable or fix that repo in `/etc/apt/`.
+- **`no such host`:** check that `start-ssh.sh` is still running and the hostname is current. The script also waits and tries Cloudflare DNS.
 
 ---
 
@@ -88,24 +86,24 @@ Open that local URL in the cloud shell's web preview / port-forward panel, and y
 
 | File | Runs where | Purpose |
 |---|---|---|
-| `start-ssh.sh` | Your PC / device | Installs OpenSSH + cloudflared, configures password login, opens the tunnel |
-| `cloud-agent.sh` | Cloud shell / cloud VM | Connects through the tunnel, installs & launches OpenCode on your device, forwards its web UI to the cloud machine |
+| `start-ssh.sh` | Your PC | Installs OpenSSH + cloudflared, enables password login, opens the tunnel |
+| `cloud-agent.sh` | Cloud machine | Installs OpenCode, sets up key-based SSH to your PC, starts the CLI |
 
 ---
 
 ## Security notes
 
-- Password-based SSH is simple but weaker than key-based auth. Use a strong password. Consider switching `PasswordAuthentication` to `no` and using SSH keys once you've got things working, and/or installing `fail2ban`.
-- `cloud-agent.sh` can set `OPENCODE_SERVER_PASSWORD` so the OpenCode server requires HTTP basic auth even though it's only reachable from your own cloud shell session.
-- Nothing here opens an inbound port on your router or firewall. All traffic goes outbound from your device to Cloudflare's edge, which is what keeps this safe to use without a public IP.
-- Quick tunnel hostnames are public but effectively unguessable (random) and temporary; they're still protected by your SSH password.
+- `start-ssh.sh` enables SSH password login on a publicly reachable tunnel. Use a long, unique password. After the key is installed, consider turning password login off.
+- The agent can run commands on your PC as your user. Review what it asks to do.
+- The key stays on the cloud machine. To revoke it, remove the line ending in `crawyp-cloud` from `~/.ssh/authorized_keys` on your PC.
+- Your provider's terms may restrict remote shells (Google Colab's free tier does).
 
 ---
 
 ## Requirements
 
 - **Device:** Debian/Ubuntu/Kali-based Linux, `sudo` access, `bash`, internet access.
-- **Cloud shell:** any Linux-based shell with `bash`, `ssh`, and internet access (Google Cloud Shell, GitHub Codespaces, a VPS, etc.).
+- **Cloud shell:** any Linux-based shell with `bash`, `ssh`, `curl`, Node.js/npm (installed with apt if missing), and internet access (Google Cloud Shell, GitHub Codespaces, a VPS, etc.).
 - **Permanent tunnels only:** a free Cloudflare account and a domain added to it.
 
 ---
