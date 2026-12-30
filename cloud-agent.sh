@@ -3,7 +3,7 @@
 # CRAWYP - cloud-agent.sh
 # OpenCode runs HERE (cloud) and works on your PC over SSH, reached through
 # whichever tunnel provider you started with start-ssh.sh (Cloudflare Quick
-# Tunnel, ngrok, Serveo, or localhost.run). Uses the OpenCode terminal
+# Tunnel or ngrok). Uses the OpenCode terminal
 # interface.
 
 set -e
@@ -18,9 +18,7 @@ SUDO=""
 echo "Which tunnel provider did you start with start-ssh.sh?"
 echo "  1. Cloudflare Quick Tunnel - hostname ends in .trycloudflare.com"
 echo "  2. ngrok                   - host:port it printed, e.g. 0.tcp.ngrok.io:12345"
-echo "  3. Serveo                  - port it printed on serveo.net"
-echo "  4. localhost.run           - port it printed on localhost.run"
-read -rp "> Choose [1-4]: " PROVIDER
+read -rp "> Choose [1-2]: " PROVIDER
 echo
 
 SSH_USER=""
@@ -69,18 +67,6 @@ case "$PROVIDER" in
         SSH_PORT="${NG_ADDR##*:}"
         read -rp "> SSH username on your device: " SSH_USER
         [ -n "$SSH_HOST" ] && [ -n "$SSH_PORT" ] && [ -n "$SSH_USER" ] || { error "Host, port and username are required."; exit 1; }
-        ;;
-    3)
-        read -rp "> Serveo port from start-ssh.sh: " SSH_PORT
-        SSH_HOST="serveo.net"
-        read -rp "> SSH username on your device: " SSH_USER
-        [ -n "$SSH_PORT" ] && [ -n "$SSH_USER" ] || { error "Port and username are required."; exit 1; }
-        ;;
-    4)
-        read -rp "> localhost.run port from start-ssh.sh: " SSH_PORT
-        SSH_HOST="localhost.run"
-        read -rp "> SSH username on your device: " SSH_USER
-        [ -n "$SSH_PORT" ] && [ -n "$SSH_USER" ] || { error "Port and username are required."; exit 1; }
         ;;
     *)
         error "Invalid choice."

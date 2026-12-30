@@ -5,12 +5,14 @@
 # Developed by IMApurbo
 #
 # Sets up OpenSSH (simple password login) on this device and exposes it
-# through one of several tunnel providers (Cloudflare Quick Tunnel, ngrok,
-# or Serveo) so a remote agent such as OpenCode, running elsewhere, can
+# through a tunnel (Cloudflare Quick Tunnel or ngrok) so a remote agent such as OpenCode, running elsewhere, can
 # SSH in and operate on this machine -- with no public IP and no router
 # port forwarding needed.
 
 set -e
+
+# sudo's PATH can omit /usr/local/bin, which made installed tools look missing.
+export PATH="$PATH:/usr/local/sbin:/usr/local/bin"
 
 CYAN='\033[96m'; GREEN='\033[92m'; YELLOW='\033[93m'; RED='\033[91m'; DIM='\033[2m'; BOLD='\033[1m'; RESET='\033[0m'
 
@@ -243,8 +245,20 @@ run_ngrok() {
         ok "ngrok installed."
     fi
 
+    # sudo uses its own restricted PATH, so call ngrok by its full path.
+    local NGROK_BIN
+    NGROK_BIN="$(command -v ngrok || true)"
+    if [ -z "$NGROK_BIN" ]; then
+        NGROK_BIN="$(dpkg -L ngrok 2>/dev/null | grep -m1 '/bin/ngrok$' || true)"
+    fi
+    if [ -z "$NGROK_BIN" ]; then
+        error "ngrok is installed but its binary was not found. Run: dpkg -L ngrok"
+        exit 1
+    fi
+    info "Using ngrok at ${NGROK_BIN}"
+
     # ---- One-time authtoken setup (mandatory, like ngrok itself requires) ----
-    if ! sudo -u "$REAL_USER" ngrok config check &>/dev/null; then
+    if ! sudo -u "$REAL_USER" "$NGROK_BIN" config check &>/dev/null; then
         echo
         info "ngrok needs a free authtoken, set up once per machine."
         info "Get yours at: https://dashboard.ngrok.com/get-started/your-authtoken"
@@ -253,8 +267,8 @@ run_ngrok() {
             read -rp "$(echo -e "${BOLD}>${RESET} Paste your ngrok authtoken: ")" token
             [ -n "$token" ] || warn "An authtoken is required -- ngrok will not run without one."
         done
-        sudo -u "$REAL_USER" ngrok config add-authtoken "$token"
-        if ! sudo -u "$REAL_USER" ngrok config check &>/dev/null; then
+        sudo -u "$REAL_USER" "$NGROK_BIN" config add-authtoken "$token"
+        if ! sudo -u "$REAL_USER" "$NGROK_BIN" config check &>/dev/null; then
             error "ngrok still isn't configured. Check the authtoken and re-run the script."
             exit 1
         fi
@@ -266,7 +280,7 @@ run_ngrok() {
     echo
 
     LOGFILE=$(mktemp)
-    sudo -u "$REAL_USER" ngrok tcp 22 --log=stdout --log-format=logfmt > "$LOGFILE" 2>&1 &
+    sudo -u "$REAL_USER" "$NGROK_BIN" tcp 22 --log=stdout --log-format=logfmt > "$LOGFILE" 2>&1 &
     NGROK_PID=$!
 
     local PUBLIC_URL="" i
@@ -299,91 +313,17 @@ run_ngrok() {
     wait "$NGROK_PID"
 }
 
-# ======================================================================
-# Provider 3: Serveo (no account, plain SSH reverse forward)
-# ======================================================================
-run_serveo() {
-    info "Starting a Serveo tunnel on port 22..."
-    warn "Keep this terminal open. Closing it stops remote access."
-    echo
-
-    LOGFILE=$(mktemp)
-    sudo -u "$REAL_USER" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-        -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes \
-        -R 0:localhost:22 serveo.net 2>&1 | tee "$LOGFILE" &
-    SERVEO_PID=$!
-
-    local SV_PORT="" i
-    for i in $(seq 1 30); do
-        SV_PORT=$(grep -oE 'serveo\.net:[0-9]+' "$LOGFILE" | head -n1 | cut -d: -f2 || true)
-        [ -n "$SV_PORT" ] && break
-        sleep 1
-    done
-
-    if [ -z "$SV_PORT" ]; then
-        error "Could not detect the Serveo forwarding port. Check the output above."
-        wait "$SERVEO_PID"
-        exit 1
-    fi
-
-    if wait_until_live "$SERVEO_PID" "${REAL_USER}@serveo.net" -p "$SV_PORT"; then
-        print_final "Serveo" "ssh -p ${SV_PORT} ${REAL_USER}@serveo.net"
-    else
-        warn "Not verified. Address: serveo.net:${SV_PORT}"
-    fi
-    wait "$SERVEO_PID"
-}
-
-# ======================================================================
-# Provider 4: localhost.run (no account, plain SSH reverse forward)
-# ======================================================================
-run_localhostrun() {
-    info "Starting a localhost.run tunnel on port 22..."
-    warn "Keep this terminal open. Closing it stops remote access."
-    echo
-
-    LOGFILE=$(mktemp)
-    sudo -u "$REAL_USER" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-        -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes \
-        -R 0:localhost:22 nokey@localhost.run 2>&1 | tee "$LOGFILE" &
-    LHR_PID=$!
-
-    local LHR_PORT="" i
-    for i in $(seq 1 30); do
-        LHR_PORT=$(grep -oE '[a-zA-Z0-9.-]*localhost\.run:[0-9]+' "$LOGFILE" | head -n1 | grep -oE '[0-9]+$' || true)
-        [ -n "$LHR_PORT" ] && break
-        sleep 1
-    done
-
-    if [ -z "$LHR_PORT" ]; then
-        error "Could not detect the localhost.run forwarding port. Check the output above."
-        wait "$LHR_PID"
-        exit 1
-    fi
-
-    if wait_until_live "$LHR_PID" "${REAL_USER}@localhost.run" -p "$LHR_PORT"; then
-        print_final "localhost.run" "ssh -p ${LHR_PORT} ${REAL_USER}@localhost.run"
-    else
-        warn "Not verified. Address: localhost.run:${LHR_PORT}"
-    fi
-    wait "$LHR_PID"
-}
-
 # --------------------------------------------------------------------
 # Menu
 # --------------------------------------------------------------------
 echo -e "${BOLD}Choose a tunnel provider:${RESET}"
 echo "  1. Cloudflare Quick Tunnel - no account needed, random hostname"
 echo "  2. ngrok                   - needs a free account + authtoken (one-time setup)"
-echo "  3. Serveo                  - no account needed, plain SSH reverse forward"
-echo "  4. localhost.run           - no account needed, plain SSH reverse forward"
-read -rp "$(echo -e "${BOLD}>${RESET} Choose [1-4]: ")" MODE
+read -rp "$(echo -e "${BOLD}>${RESET} Choose [1-2]: ")" MODE
 echo
 
 case "$MODE" in
     1) run_cloudflare ;;
     2) run_ngrok ;;
-    3) run_serveo ;;
-    4) run_localhostrun ;;
     *) error "Invalid choice."; exit 1 ;;
 esac
