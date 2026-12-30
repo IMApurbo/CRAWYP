@@ -9,7 +9,7 @@ CRAWYP does this by chaining two small scripts around a [Cloudflare Tunnel](http
 ```
  ┌─────────────────────┐        outbound-only         ┌──────────────────────┐        SSH over tunnel        ┌───────────────────────┐
  │   Your PC (device)  │ ───────────────────────────▶ │   Cloudflare Edge    │ ◀───────────────────────────  │   Cloud Shell (agent) │
- │  start-ssh.py        │   cloudflared quick/named    │  *.trycloudflare.com │   cloudflared access tcp      │  cloud-agent.sh       │
+ │  start-ssh.sh        │   cloudflared quick/named    │  *.trycloudflare.com │   cloudflared access tcp      │  cloud-agent.sh       │
  │  openssh + cloudflared│   tunnel (no open ports)    │  or your own domain  │                                │  installs + runs       │
  │                      │                               │                      │                                │  OpenCode remotely     │
  └─────────────────────┘                               └──────────────────────┘                                └───────────────────────┘
@@ -17,11 +17,13 @@ CRAWYP does this by chaining two small scripts around a [Cloudflare Tunnel](http
 
 Your device never opens an inbound port and never needs a public IP. The connection is always initiated *from* your device outward to Cloudflare.
 
+Both scripts are plain **bash** — nothing else to install to run them.
+
 ---
 
 ## What it actually does
 
-1. **On your PC** (`start-ssh.py`): installs & configures OpenSSH with simple password login, installs `cloudflared`, and opens a tunnel — either a free throwaway hostname (`*.trycloudflare.com`) or a permanent hostname on a domain you own.
+1. **On your PC** (`start-ssh.sh`): installs & configures OpenSSH with simple password login, installs `cloudflared`, and opens a tunnel — either a free throwaway hostname (`*.trycloudflare.com`) or a permanent hostname on a domain you own.
 2. **On a cloud shell / cloud VM** (`cloud-agent.sh`): asks for that hostname, installs `cloudflared` there too, wires up SSH to go through the tunnel, installs OpenCode **on your device** over that SSH link, and starts `opencode serve`/`opencode web` **remotely** with the port forwarded back to the cloud shell — so you open a browser tab in the cloud and OpenCode is actually operating on your real files, on your real machine.
 
 ---
@@ -31,15 +33,17 @@ Your device never opens an inbound port and never needs a public IP. The connect
 ### 1. On your PC (the device OpenCode will control)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/IMApurbo/CRAWYP/main/start-ssh.py -o start-ssh.py
-sudo python3 start-ssh.py
+curl -fsSL https://raw.githubusercontent.com/IMApurbo/CRAWYP/main/start-ssh.sh -o start-ssh.sh
+chmod +x start-ssh.sh
+sudo ./start-ssh.sh
 ```
 
 or with `wget`:
 
 ```bash
-wget -q https://raw.githubusercontent.com/IMApurbo/CRAWYP/main/start-ssh.py
-sudo python3 start-ssh.py
+wget -q https://raw.githubusercontent.com/IMApurbo/CRAWYP/main/start-ssh.sh
+chmod +x start-ssh.sh
+sudo ./start-ssh.sh
 ```
 
 Follow the interactive prompts. At the end it prints a **hostname** — copy it.
@@ -76,7 +80,7 @@ Open that local URL in the cloud shell's web preview / port-forward panel, and y
 | **Quick tunnel** | random `xxxx.trycloudflare.com` | zero setup, no account needed | testing, one-off sessions |
 | **Permanent tunnel** | a hostname on a domain you own, e.g. `ssh.yourdomain.com` | free Cloudflare account + your domain added to Cloudflare DNS | daily use — hostname never changes, can run as a systemd service so it survives reboots |
 
-`start-ssh.py` asks which one you want and walks you through either path interactively. Quick tunnels get a new random hostname every time they're started; permanent tunnels keep the same hostname forever (until you delete the tunnel).
+`start-ssh.sh` asks which one you want and walks you through either path interactively. Quick tunnels get a new random hostname every time they're started; permanent tunnels keep the same hostname forever (until you delete the tunnel).
 
 ---
 
@@ -84,7 +88,7 @@ Open that local URL in the cloud shell's web preview / port-forward panel, and y
 
 | File | Runs where | Purpose |
 |---|---|---|
-| `start-ssh.py` | Your PC / device | Installs OpenSSH + cloudflared, configures password login, opens the tunnel |
+| `start-ssh.sh` | Your PC / device | Installs OpenSSH + cloudflared, configures password login, opens the tunnel |
 | `cloud-agent.sh` | Cloud shell / cloud VM | Connects through the tunnel, installs & launches OpenCode on your device, forwards its web UI to the cloud machine |
 
 ---
@@ -100,7 +104,7 @@ Open that local URL in the cloud shell's web preview / port-forward panel, and y
 
 ## Requirements
 
-- **Device:** Debian/Ubuntu/Kali-based Linux, `sudo` access, Python 3, internet access.
+- **Device:** Debian/Ubuntu/Kali-based Linux, `sudo` access, `bash`, internet access.
 - **Cloud shell:** any Linux-based shell with `bash`, `ssh`, and internet access (Google Cloud Shell, GitHub Codespaces, a VPS, etc.).
 - **Permanent tunnels only:** a free Cloudflare account and a domain added to it.
 
