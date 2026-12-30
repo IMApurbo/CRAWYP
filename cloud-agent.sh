@@ -45,10 +45,25 @@ fi
 if ! command -v opencode >/dev/null 2>&1; then
     info "Installing OpenCode with npm..."
     if [ -w "$(npm prefix -g)/lib" ]; then
-        npm install -g opencode-ai
+        npm install -g --allow-scripts=opencode-ai opencode-ai
     else
-        $SUDO npm install -g opencode-ai
+        $SUDO npm install -g --allow-scripts=opencode-ai opencode-ai
     fi
+fi
+
+# ---- Wait for the tunnel hostname to resolve ----
+info "Waiting for $TUNNEL_HOST to resolve..."
+for _ in $(seq 1 12); do
+    getent hosts "$TUNNEL_HOST" >/dev/null && break
+    sleep 5
+done
+if ! getent hosts "$TUNNEL_HOST" >/dev/null; then
+    IP=$(curl -fsS -H 'accept: application/dns-json' \
+        "https://cloudflare-dns.com/dns-query?name=${TUNNEL_HOST}&type=A" |
+        grep -oE '"data":"[0-9.]+"' | head -n1 | cut -d'"' -f4 || true)
+    [ -n "$IP" ] || { error "Hostname does not exist. Is start-ssh.sh still running? Check the spelling."; exit 1; }
+    info "Local DNS can't see it; adding $IP to /etc/hosts."
+    echo "$IP $TUNNEL_HOST" | $SUDO tee -a /etc/hosts >/dev/null
 fi
 
 # ---- SSH to your PC ----
