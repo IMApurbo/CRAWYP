@@ -1,8 +1,8 @@
 #!/bin/bash
 #
 # CRAWYP - cloud-agent.sh
-# OpenCode runs HERE (cloud), works on your PC over SSH, and its web UI
-# is published through a Cloudflare quick tunnel.
+# OpenCode runs HERE (cloud) and works on your PC over SSH.
+# Uses the OpenCode terminal interface.
 
 set -e
 
@@ -14,14 +14,9 @@ SUDO=""
 
 read -rp "> Tunnel hostname from start-ssh.sh (xxxx.trycloudflare.com): " TUNNEL_HOST
 read -rp "> SSH username on your device: " SSH_USER
-read -rp "> Local port for OpenCode's web UI [4096]: " PORT
-PORT="${PORT:-4096}"
-read -rsp "> Web UI password (blank = generate one): " PASS
-echo
 TUNNEL_HOST="${TUNNEL_HOST#https://}"
 TUNNEL_HOST="${TUNNEL_HOST%/}"
 [ -n "$TUNNEL_HOST" ] && [ -n "$SSH_USER" ] || { error "Hostname and username are required."; exit 1; }
-[ -n "$PASS" ] || PASS=$(head -c 18 /dev/urandom | base64 | tr '+/' '-_')
 
 # ---- cloudflared ----
 if ! command -v cloudflared >/dev/null 2>&1; then
@@ -105,36 +100,6 @@ Do not edit local files as a substitute for files on the PC.
 Ask before deleting anything or changing system settings.
 EOF
 
-# ---- Start web UI and tunnel ----
-cleanup() { kill $OC_PID $CF_PID 2>/dev/null || true; }
-trap cleanup EXIT
-OC_PID=""; CF_PID=""
-
-export OPENCODE_SERVER_PASSWORD="$PASS" OPENCODE_PASSWORD="$PASS"
+# ---- Start OpenCode CLI ----
 info "Starting OpenCode..."
-opencode serve --hostname 127.0.0.1 --port "$PORT" > opencode.log 2>&1 &
-OC_PID=$!
-for _ in $(seq 1 60); do
-    grep -q "listening" opencode.log && break
-    kill -0 $OC_PID 2>/dev/null || break
-    sleep 1
-done
-grep -q "listening" opencode.log || { error "OpenCode did not start (is port $PORT busy?)"; cat opencode.log; exit 1; }
-
-info "Opening Cloudflare tunnel..."
-cloudflared tunnel --url "http://127.0.0.1:$PORT" > cloudflared.log 2>&1 &
-CF_PID=$!
-URL=""
-for _ in $(seq 1 45); do
-    URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' cloudflared.log | grep -v '//api\.' | head -n1 || true)
-    [ -n "$URL" ] && break
-    sleep 1
-done
-[ -n "$URL" ] || { error "No tunnel URL."; cat cloudflared.log; exit 1; }
-
-echo
-echo "  Web UI   : $URL   (may take a minute to resolve)"
-echo "  Username : opencode"
-echo "  Password : $PASS"
-echo "  Keep this terminal open. Ctrl+C stops both."
-wait $CF_PID
+exec opencode
