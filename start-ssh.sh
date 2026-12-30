@@ -49,12 +49,23 @@ fi
 REAL_USER="${SUDO_USER:-$USER}"
 
 # --------------------------------------------------------------------
-# Install OpenSSH
+# Install only what is missing
 # --------------------------------------------------------------------
-info "Installing OpenSSH server..."
-apt-get update -qq || warn "apt update reported errors (often a broken third-party repo). Trying to install anyway..."
-apt-get install -y -qq openssh-server
-ok "OpenSSH server installed."
+MISSING=()
+for pkg in openssh-server openssh-client curl bind9-dnsutils; do
+    if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed"; then
+        ok "${pkg} already installed."
+    else
+        MISSING+=("$pkg")
+    fi
+done
+
+if [ "${#MISSING[@]}" -gt 0 ]; then
+    info "Installing: ${MISSING[*]}"
+    apt-get update -qq || warn "apt update reported errors (often a broken third-party repo). Trying to install anyway..."
+    apt-get install -y -qq "${MISSING[@]}"
+    ok "Installed: ${MISSING[*]}"
+fi
 
 # --------------------------------------------------------------------
 # Configure sshd for simple password login
@@ -124,6 +135,84 @@ print_final() {
 }
 
 # --------------------------------------------------------------------
+# Wait until SSH really answers through the public hostname
+# --------------------------------------------------------------------
+spinner() {
+    local frames='|/-\\' i=0 start=$SECONDS
+    # Stops by itself if the script exits (for example with Ctrl+C)
+    while kill -0 $$ 2>/dev/null; do
+        printf '\r\033[K[%s] Waiting for the tunnel to go live (%ss)' "${frames:i++%4:1}" "$((SECONDS - start))"
+        sleep 0.2
+    done
+}
+
+stop_spinner() {
+    [ -n "${SPIN_PID:-}" ] || return 0
+    kill "$SPIN_PID" 2>/dev/null || true
+    wait "$SPIN_PID" 2>/dev/null || true
+    SPIN_PID=""
+    printf '\r\033[K'
+}
+
+wait_until_live() {
+    local host="$1" ip out i start=$SECONDS
+    local mark="# crawyp-live-check"
+    local ns
+    ns=$(dig +short +time=3 +tries=1 NS trycloudflare.com 2>/dev/null |
+        grep -E '^[a-z0-9.-]+\.$' | head -n1 || true)
+    # Without a name server answer, wait first so the public DNS is not asked too early
+    [ -n "$ns" ] || sleep 30
+
+    info "Checking that ${host} is reachable (this can take several minutes)..."
+
+    SPIN_PID=""
+    if [ -t 1 ]; then
+        spinner &
+        SPIN_PID=$!
+    fi
+
+    for i in $(seq 1 120); do
+        if ! kill -0 "$CF_PID" 2>/dev/null; then
+            stop_spinner
+            error "cloudflared stopped. Run the script again."
+            return 1
+        fi
+
+        # Ask the domain's own name server: it has no cached "no such name"
+        if [ -n "$ns" ]; then
+            ip=$(dig +short +time=3 +tries=1 A "$host" "@${ns}" 2>/dev/null |
+                grep -E '^[0-9.]+$' | head -n1 || true)
+        else
+            ip=$(curl -fsS -m 10 -H 'accept: application/dns-json' \
+                "https://cloudflare-dns.com/dns-query?name=${host}&type=A" 2>/dev/null |
+                grep -oE '"data":"[0-9.]+"' | head -n1 | cut -d'"' -f4 || true)
+        fi
+
+        if [ -n "$ip" ]; then
+            # Temporary hosts entry, so this test skips the local DNS
+            echo "$ip $host $mark" >> /etc/hosts
+            out=$(timeout 25 ssh -o BatchMode=yes -o ConnectTimeout=20 \
+                -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                -o ProxyCommand="cloudflared access ssh --hostname %h" \
+                "${REAL_USER}@${host}" true 2>&1) && out="Permission denied"
+            sed -i "/${mark}\$/d" /etc/hosts
+
+            # "Permission denied" means sshd answered through the tunnel
+            if [[ "$out" == *"Permission denied"* ]]; then
+                stop_spinner
+                ok "LIVE: SSH answered after $((SECONDS - start))s."
+                return 0
+            fi
+        fi
+        sleep 5
+    done
+
+    stop_spinner
+    warn "Still not reachable. Check the cloudflared output above."
+    return 1
+}
+
+# --------------------------------------------------------------------
 # Quick tunnel (free, random, temporary hostname)
 # --------------------------------------------------------------------
 run_quick_tunnel() {
@@ -148,7 +237,11 @@ run_quick_tunnel() {
         exit 1
     fi
 
-    print_final "$HOSTNAME" "Quick (temporary)"
+    if wait_until_live "$HOSTNAME"; then
+        print_final "$HOSTNAME" "Quick (temporary)"
+    else
+        warn "Not verified. Hostname: ${HOSTNAME}"
+    fi
     wait "$CF_PID"
 }
 
