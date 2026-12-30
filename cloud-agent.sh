@@ -100,6 +100,20 @@ Do not edit local files as a substitute for files on the PC.
 Ask before deleting anything or changing system settings.
 EOF
 
+# ---- Global agent instructions for OpenCode ----
+AGENTS_URL="https://raw.githubusercontent.com/IMApurbo/CRAWYP/main/AGENTS.md"
+AGENTS_FILE="$HOME/.config/opencode/AGENTS.md"
+info "Downloading AGENTS.md..."
+mkdir -p "$(dirname "$AGENTS_FILE")"
+# Download to a temp file first, so a failed download keeps the old copy.
+if curl -fsSL "$AGENTS_URL" -o "$AGENTS_FILE.tmp"; then
+    mv "$AGENTS_FILE.tmp" "$AGENTS_FILE"
+    info "Saved to $AGENTS_FILE"
+else
+    rm -f "$AGENTS_FILE.tmp"
+    error "Could not download AGENTS.md, continuing without the update."
+fi
+
 # ---- Start OpenCode CLI ----
 info "Starting OpenCode..."
 exec opencode
