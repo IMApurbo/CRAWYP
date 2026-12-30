@@ -104,7 +104,7 @@ Host ${HOST_ALIAS}
     HostName localhost
     User ${SSH_USER}
     Port 22
-    ProxyCommand ${CLOUDFLARED_BIN} access tcp --hostname ${TUNNEL_HOST} --url -
+    ProxyCommand ${CLOUDFLARED_BIN} access ssh --hostname ${TUNNEL_HOST}
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
 # <<< CRAWYP END
@@ -126,7 +126,7 @@ ok "Device reachable."
 # 5. Install OpenCode on the device (if missing) and launch it there
 # --------------------------------------------------------------------
 info "Checking for OpenCode on your device..."
-ssh "${HOST_ALIAS}" 'command -v opencode >/dev/null 2>&1 || curl -fsSL https://opencode.ai/install | bash'
+ssh "${HOST_ALIAS}" 'export PATH="$HOME/.opencode/bin:$PATH"; command -v opencode >/dev/null 2>&1 || curl -fsSL https://opencode.ai/install | bash'
 ok "OpenCode is installed on your device."
 
 info "Starting OpenCode's web UI on your device and forwarding it here..."
@@ -142,7 +142,7 @@ echo
 # -L forwards this cloud machine's LOCAL_PORT to the device's LOCAL_PORT,
 # tunneled over the same SSH connection that goes through cloudflared.
 ssh -L "${LOCAL_PORT}:127.0.0.1:${LOCAL_PORT}" "${HOST_ALIAS}" \
-    "${PASS_ENV} opencode serve --hostname 127.0.0.1 --port ${LOCAL_PORT}" &
+    "export PATH=\"\$HOME/.opencode/bin:\$PATH\"; ${PASS_ENV} opencode serve --hostname 127.0.0.1 --port ${LOCAL_PORT}" &
 SSH_PID=$!
 
 sleep 3
