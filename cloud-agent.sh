@@ -82,15 +82,14 @@ if ! command -v npm >/dev/null 2>&1; then
     $SUDO apt-get update -qq || true
     $SUDO apt-get install -y -qq nodejs npm
 fi
-info "Installing the latest OpenCode with npm..."
-NPM_SUDO="$SUDO"
-[ -w "$(npm prefix -g)/lib" ] && NPM_SUDO=""
-if ! $NPM_SUDO npm install -g --force --allow-scripts=opencode-ai opencode-ai@latest; then
-    command -v opencode >/dev/null 2>&1 || { error "OpenCode install failed."; exit 1; }
-    warn "Update failed, continuing with the installed version."
+if ! command -v opencode >/dev/null 2>&1; then
+    info "Installing OpenCode with npm..."
+    if [ -w "$(npm prefix -g)/lib" ]; then
+        npm install -g --allow-scripts=opencode-ai opencode-ai
+    else
+        $SUDO npm install -g --allow-scripts=opencode-ai opencode-ai
+    fi
 fi
-hash -r
-info "OpenCode version: $(opencode --version)"
 
 # ---- SSH to your PC ----
 info "Setting up SSH to your PC..."
@@ -150,5 +149,8 @@ else
 fi
 
 # ---- Start OpenCode CLI ----
+info "Updating OpenCode..."
+opencode upgrade || warn "Update failed, continuing with the installed version."
+
 info "Starting OpenCode..."
 exec opencode
