@@ -150,7 +150,13 @@ fi
 
 # ---- Start OpenCode CLI ----
 info "Updating OpenCode..."
-opencode upgrade --major || warn "Update failed, continuing with the installed version."
+# Only OpenCode 1 has --major; it moves the install to OpenCode 2.
+UPGRADE_ARGS=()
+if opencode upgrade --help 2>&1 | grep -q -- "--major"; then
+    UPGRADE_ARGS=(--major)
+fi
+opencode upgrade "${UPGRADE_ARGS[@]}" || warn "Update failed, continuing with the installed version."
+hash -r
 
 info "Starting OpenCode..."
 exec opencode
