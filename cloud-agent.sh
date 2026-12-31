@@ -150,7 +150,7 @@ fi
 
 # ---- Start OpenCode CLI ----
 info "Updating OpenCode..."
-opencode upgrade || warn "Update failed, continuing with the installed version."
+opencode upgrade --major || warn "Update failed, continuing with the installed version."
 
 info "Starting OpenCode..."
 exec opencode
