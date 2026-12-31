@@ -38,6 +38,8 @@ Choose a provider, copy the address it prints and keep the terminal open.
 
 ### 2. On the cloud machine
 
+No cloud machine yet? See [Use Google Colab from your terminal](#use-google-colab-from-your-terminal).
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/IMApurbo/CRAWYP/main/cloud-agent.sh -o cloud-agent.sh
 chmod +x cloud-agent.sh
@@ -61,6 +63,47 @@ After `cloud-agent.sh` has run, give this to an agent on the same cloud machine:
 ```
 Connect to my PC with `ssh crawyp` (key login is set up), do all tasks there using `ssh crawyp '<command>'`, and ask me before deleting anything or changing system settings.
 ```
+
+---
+
+## Use Google Colab from your terminal
+
+You can use a Colab runtime as the cloud machine with the [Google Colab CLI](https://github.com/googlecolab/google-colab-cli), without opening a notebook.
+
+> **Note:** Colab does not allow SSH shells on free runtimes without a positive compute unit balance, and may end them without warning. Use a paid balance for this method. See the [Colab FAQ](https://research.google.com/colaboratory/faq.html).
+
+You need Linux or macOS (Windows is not supported), Python 3.12 or newer, and an SSH client. Run these in a second terminal on your PC, while `start-ssh.sh` keeps running in the first.
+
+**1. Create an SSH key** (skip if `~/.ssh/id_ed25519` already exists). Colab does not accept RSA keys.
+
+```bash
+ssh-keygen -t ed25519
+```
+
+**2. Install the CLI**
+
+```bash
+pip install google-colab-cli --break-system-packages
+```
+
+If `colab` is then not found, add pip's user directory to your PATH: `export PATH="$HOME/.local/bin:$PATH"`.
+
+**3. Start a runtime and open a shell** (the first run asks you to sign in to Google)
+
+```bash
+colab new
+colab ssh
+```
+
+**4. Run CRAWYP inside that shell** using the commands in [step 2](#2-on-the-cloud-machine).
+
+**5. Stop the runtime when you are done.** Type `exit` to leave the shell, then:
+
+```bash
+colab stop
+```
+
+Closing the shell does not stop the runtime, and it keeps using compute units until you do. Stopping it erases the VM, so run `cloud-agent.sh` again in your next session.
 
 ---
 
@@ -102,7 +145,7 @@ Connect to my PC with `ssh crawyp` (key login is set up), do all tasks there usi
 ## Requirements
 
 - **Device:** Debian/Ubuntu/Kali-based Linux, `sudo` access, `bash`, internet access.
-- **Cloud shell:** any Linux-based shell with `bash`, `ssh`, `curl`, Node.js/npm (installed with apt if missing), and internet access (Google Cloud Shell, GitHub Codespaces, a VPS, etc.).
+- **Cloud shell:** any Linux-based shell with `bash`, `ssh`, `curl`, Node.js/npm (installed with apt if missing), and internet access (Google Cloud Shell, GitHub Codespaces, Google Colab with compute units, a VPS, etc.).
 
 ---
 
